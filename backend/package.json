@@ -5,12 +5,10 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
-    "setup:playwright": "npx playwright install chromium"
+    "dev": "node --watch src/server.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
-    "express": "^4.19.2",
-    "playwright": "^1.45.0"
+    "express": "^4.19.2"
   }
 }

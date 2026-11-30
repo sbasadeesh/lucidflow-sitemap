@@ -1,6 +1,5 @@
 const https = require('https');
 const http = require('http');
-const { chromium } = require('playwright');
 
 // Browser-like User-Agent to avoid bot blocking
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -34,53 +33,57 @@ function fetchUrl(url, timeout = 15000) {
   });
 }
 
+// Normalize a URL for deduplication and consistency
 function normalizeUrl(url) {
   try {
     const u = new URL(url);
-    // Remove trailing slash, except for root
+    // Decode HTML entities
     let href = u.href;
+    href = href.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+    
+    // Remove fragment
+    href = href.split('#')[0];
+    
+    // Remove trailing slash (except for root)
     if (href.endsWith('/') && u.pathname !== '/') {
       href = href.slice(0, -1);
     }
-    // Remove fragment
-    return href.split('#')[0];
-  } catch {
+    
+    return href;
+  } catch (e) {
     return url;
   }
 }
 
-function extractLocs(xml) {
-  const locs = [], re = /<loc>\s*(.*?)\s*<\/loc>/gi;
-  let m;
-  while ((m = re.exec(xml))) locs.push(m[1].trim());
-  return locs;
-}
-
-function extractLinks(html, baseUrl) {
+// Extract all links from HTML content
+function extractLinks(html, baseUrl, baseHostname) {
   const links = new Set();
-  const baseUrlObj = new URL(baseUrl);
-  const hrefRegex = /href=["']([^"']+)["']/gi;
+  const hrefRegex = /href=["'`]([^"'`]+)["'`]/gi;
   let match;
   
   while ((match = hrefRegex.exec(html))) {
     try {
-      const href = match[1];
-      // Skip anchors, empty, javascript, mailto, tel
-      if (!href || href.startsWith('javascript:') || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) continue;
+      let href = match[1].trim();
       
+      // Skip special links
+      if (!href || href.startsWith('javascript:') || href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('#')) {
+        continue;
+      }
+      
+      // Resolve relative URLs
       let url;
-      if (href.startsWith('http')) {
+      if (href.startsWith('http://') || href.startsWith('https://')) {
         url = new URL(href);
-      } else if (href.startsWith('/')) {
-        url = new URL(href, baseUrl);
+      } else if (href.startsWith('//')) {
+        url = new URL('https:' + href);
       } else {
         url = new URL(href, baseUrl);
       }
       
-      // Only keep same-domain URLs
-      if (url.hostname === baseUrlObj.hostname || url.hostname === `www.${baseUrlObj.hostname}` || baseUrlObj.hostname === `www.${url.hostname}`) {
-        const cleanUrl = normalizeUrl(url.href);
-        links.add(cleanUrl);
+      // Only keep same-domain URLs (strict: exact hostname match, e.g., www.gaadibazaar.in)
+      if (url.hostname === baseHostname) {
+        const normalized = normalizeUrl(url.href);
+        links.add(normalized);
       }
     } catch (e) {
       // Skip invalid URLs
@@ -90,7 +93,14 @@ function extractLinks(html, baseUrl) {
   return Array.from(links);
 }
 
-const SKIP = [/\.(pdf|jpg|jpeg|png|gif|svg|css|js|xml|zip|doc|docx|xls|xlsx|ppt|pptx)$/i, /\/assets\//i, /\?.*utm/i, /\/admin/i, /\/wp-admin/i];
+function extractLocs(xml) {
+  const locs = [], re = /<loc>\s*(.*?)\s*<\/loc>/gi;
+  let m;
+  while ((m = re.exec(xml))) locs.push(m[1].trim());
+  return locs;
+}
+
+const SKIP = [/\.(pdf|jpg|jpeg|png|gif|svg|css|js|xml|zip|doc|docx|xls|xlsx|ppt|pptx|woff|woff2|ttf|eot)$/i, /\/assets\//i, /\/admin/i, /\/wp-admin/i];
 function skip(url) { return SKIP.some(p => p.test(url)); }
 
 async function parseSitemap(url, visited = new Set(), depth = 0) {
@@ -168,131 +178,64 @@ async function findSitemapUrls(baseUrl) {
   return sitemapUrls;
 }
 
-// Crawl with plain HTTP (fast, for simple sites)
-async function crawlSitePlain(baseUrl, maxPages = 300, maxDepth = 3) {
+// Crawl with parallel requests (3-5 concurrent)
+async function crawlSite(baseUrl, maxPages = 500, maxDepth = 3, concurrency = 4) {
   const baseUrlObj = new URL(baseUrl);
+  const baseHostname = baseUrlObj.hostname;
+  
   const visited = new Set();
   const queue = [baseUrl];
   const allUrls = new Set();
-  let errorMessages = [];
+  const errors = [];
 
   for (let depth = 0; depth <= maxDepth && queue.length > 0 && visited.size < maxPages; depth++) {
     const currentLevelSize = queue.length;
+    const batch = [];
 
-    for (let i = 0; i < currentLevelSize && visited.size < maxPages; i++) {
+    // Process this depth level in parallel batches
+    for (let i = 0; i < currentLevelSize; i++) {
       const url = queue.shift();
       if (visited.has(url)) continue;
       visited.add(url);
+      
+      batch.push((async () => {
+        try {
+          console.log(`[Crawl ${depth}/${maxDepth}] Fetching ${url}`);
+          const html = await fetchUrl(url, 15000);
+          const links = extractLinks(html, baseUrl, baseHostname);
 
-      try {
-        const html = await fetchUrl(url, 15000);
-        const links = extractLinks(html, baseUrl);
-
-        links.forEach(link => {
-          if (!visited.has(link) && !skip(link)) {
-            allUrls.add(link);
-            if (queue.length < maxPages - visited.size) {
+          links.forEach(link => {
+            if (!visited.has(link) && !skip(link) && visited.size < maxPages) {
+              allUrls.add(link);
               queue.push(link);
             }
-          }
-        });
-      } catch (err) {
-        const msg = `Error crawling ${url}: ${err.message}`;
-        console.error(msg);
-        errorMessages.push(msg);
+          });
+        } catch (err) {
+          const msg = `Error crawling ${url}: ${err.message}`;
+          console.error(msg);
+          errors.push(msg);
+        }
+      })());
+
+      // Process in parallel batches
+      if (batch.length >= concurrency || i === currentLevelSize - 1) {
+        await Promise.allSettled(batch);
+        batch.length = 0;
       }
     }
+
+    // Wait for remaining batch
+    if (batch.length > 0) {
+      await Promise.allSettled(batch);
+    }
+
+    if (visited.size >= maxPages) break;
   }
 
   return {
     urls: Array.from(allUrls),
-    lastError: errorMessages.length > 0 ? errorMessages[errorMessages.length - 1] : null
+    lastError: errors.length > 0 ? errors[errors.length - 1] : null
   };
-}
-
-// Crawl with Playwright (handles JavaScript rendering)
-async function crawlSitePlaywright(baseUrl, maxPages = 300, maxDepth = 3) {
-  let browser;
-  try {
-    const baseUrlObj = new URL(baseUrl);
-    const visited = new Set();
-    const queue = [baseUrl];
-    const allUrls = new Set();
-    let errorMessages = [];
-
-    console.log(`Starting Playwright crawl for ${baseUrl}...`);
-    browser = await chromium.launch({ headless: true });
-    const context = await browser.createBrowserContext();
-    const page = await context.newPage();
-    page.setDefaultTimeout(20000);
-    page.setDefaultNavigationTimeout(20000);
-
-    for (let depth = 0; depth <= maxDepth && queue.length > 0 && visited.size < maxPages; depth++) {
-      const currentLevelSize = queue.length;
-
-      for (let i = 0; i < currentLevelSize && visited.size < maxPages; i++) {
-        const url = queue.shift();
-        if (visited.has(url)) continue;
-        visited.add(url);
-
-        try {
-          console.log(`Visiting [${depth}/${maxDepth}] ${url}`);
-          
-          // Navigate to page and wait for network to be idle
-          await page.goto(url, { waitUntil: 'networkidle' });
-          
-          // Try to click menu/dropdown buttons to expand hidden links
-          try {
-            const buttons = await page.locator('button, [role="button"], .menu-toggle, .hamburger').all();
-            for (const button of buttons.slice(0, 3)) { // Limit to first 3 buttons
-              try {
-                await button.click({ timeout: 2000 });
-                await page.waitForTimeout(500);
-              } catch (e) {
-                // Button already clicked or not clickable, continue
-              }
-            }
-          } catch (e) {
-            // No buttons found, continue
-          }
-
-          // Extract all links from the rendered page
-          const links = await page.locator('a[href]').evaluateAll(elements => 
-            elements.map(el => el.getAttribute('href')).filter(href => href)
-          );
-
-          const extractedLinks = extractLinks(`<a href="${links.join('"></a><a href="')}"></a>`, baseUrl);
-
-          extractedLinks.forEach(link => {
-            if (!visited.has(link) && !skip(link)) {
-              allUrls.add(link);
-              if (queue.length < maxPages - visited.size) {
-                queue.push(link);
-              }
-            }
-          });
-
-          // Small delay between requests
-          await page.waitForTimeout(500);
-        } catch (err) {
-          const msg = `Error crawling ${url}: ${err.message}`;
-          console.error(msg);
-          errorMessages.push(msg);
-        }
-      }
-    }
-
-    await browser.close();
-
-    return {
-      urls: Array.from(allUrls),
-      lastError: errorMessages.length > 0 ? errorMessages[errorMessages.length - 1] : null
-    };
-  } catch (err) {
-    if (browser) await browser.close().catch(() => {});
-    console.error('Playwright crawl failed:', err.message);
-    throw err;
-  }
 }
 
 async function discoverAllUrls(baseUrl, onProgress) {
@@ -318,66 +261,36 @@ async function discoverAllUrls(baseUrl, onProgress) {
     }
   }
 
-  // Fallback: try plain crawl first (faster for simple sites)
-  if (onProgress) onProgress('No sitemap found, crawling site with plain HTML...');
-  console.log(`No sitemap found for ${baseUrl}, attempting plain crawl...`);
+  // Fallback: crawl the site (plain HTML, no Playwright)
+  if (onProgress) onProgress('No sitemap found, crawling site...');
+  console.log(`No sitemap found for ${baseUrl}, attempting to crawl...`);
   
   try {
-    const plainResult = await crawlSitePlain(baseUrl, 300, 3);
+    const crawlResult = await crawlSite(baseUrl, 500, 3, 4);
     
-    if (plainResult.urls.length > 10) {
-      // Plain crawl found enough URLs, return those
+    if (crawlResult.urls.length > 0) {
       return {
-        urls: plainResult.urls,
+        urls: crawlResult.urls,
         sitemapFound: false,
         method: 'crawl',
+        note: crawlResult.lastError ? `(${crawlResult.lastError})` : undefined
       };
     }
 
-    // Plain crawl found few URLs, try Playwright for JS-rendered content
-    if (onProgress) onProgress('Found few URLs with plain crawl, trying JavaScript rendering...');
-    console.log(`Plain crawl found only ${plainResult.urls.length} URLs, trying Playwright...`);
-    
-    try {
-      const playwrightResult = await crawlSitePlaywright(baseUrl, 300, 3);
-      
-      if (playwrightResult.urls.length > 0) {
-        return {
-          urls: playwrightResult.urls,
-          sitemapFound: false,
-          method: 'crawl-js',
-          note: playwrightResult.lastError ? `(Warning: ${playwrightResult.lastError})` : undefined
-        };
-      }
-
-      // Combine both results
-      const combinedUrls = [...new Set([...plainResult.urls, ...playwrightResult.urls])];
-      return {
-        urls: combinedUrls,
-        sitemapFound: false,
-        method: 'crawl-js',
-        note: playwrightResult.lastError ? `(Warning: ${playwrightResult.lastError})` : undefined
-      };
-    } catch (playwrightErr) {
-      console.error('Playwright crawl failed:', playwrightErr.message);
-      // Fall back to plain crawl results
-      if (plainResult.urls.length > 0) {
-        return {
-          urls: plainResult.urls,
-          sitemapFound: false,
-          method: 'crawl',
-          note: `(Playwright failed: ${playwrightErr.message}, used plain crawl instead)`
-        };
-      }
-      throw playwrightErr;
-    }
-  } catch (err) {
-    console.error('All crawl methods failed:', err.message);
+    // No URLs found by crawling
     return {
       urls: [],
       sitemapFound: false,
       method: 'none',
-      error: `Failed to discover URLs: ${err.message}`
+      error: crawlResult.lastError || 'Could not discover any URLs'
+    };
+  } catch (err) {
+    console.error('Crawl failed:', err.message);
+    return {
+      urls: [],
+      sitemapFound: false,
+      method: 'none',
+      error: `Failed to crawl: ${err.message}`
     };
   }
 }
