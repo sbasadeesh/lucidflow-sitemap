@@ -1,13 +1,12 @@
 # Sitemap URL Extractor
 
-A powerful tool to discover and extract all URLs from a domain's sitemap, with intelligent fallback crawling and JavaScript rendering support.
+A powerful tool to discover and extract all URLs from a domain's sitemap, with intelligent fallback crawling for plain HTML sites.
 
 ## Features
 
 - **Sitemap extraction** - Finds and parses robots.txt, sitemap.xml, and 6+ common sitemap paths
 - **Smart crawling** - Falls back to HTML crawling if no sitemap found
-- **JavaScript rendering** - Uses Playwright (headless Chromium) for JS-rendered sites like React, Vue, Angular
-- **Dynamic interaction** - Clicks menus and dropdowns to discover hidden links
+- **Parallel requests** - 3-5 concurrent requests for speed
 - **URL filtering/search** - Find specific URLs in results
 - **Multiple exports** - Copy to clipboard, download as .txt or .csv
 - **Clean UI** - Minimal, responsive web interface
@@ -15,9 +14,8 @@ A powerful tool to discover and extract all URLs from a domain's sitemap, with i
 
 ## Discovery Methods
 
-1. **Sitemap (fastest)** - Parses XML sitemaps from robots.txt or standard paths
-2. **Plain crawl** - Breadth-first crawl of HTML links (for server-rendered sites)
-3. **JS rendering** - Playwright-based crawl for JavaScript-heavy sites (automatically triggered if plain crawl finds <10 URLs)
+1. **Sitemap (fastest)** - Parses XML sitemaps from robots.txt or standard paths (~1-2s)
+2. **Plain crawl** - Breadth-first crawl of HTML links (5-15s, with parallel requests)
 
 ## Install
 
@@ -26,14 +24,6 @@ A powerful tool to discover and extract all URLs from a domain's sitemap, with i
 ```bash
 cd backend
 npm install
-npm run setup:playwright
-```
-
-This installs dependencies and downloads Chromium for Playwright (one-time setup, ~300MB).
-
-**Alternative one-liner:**
-```bash
-cd backend && npm install && npx playwright install chromium
 ```
 
 ### Frontend
@@ -81,10 +71,10 @@ bash start.sh
 
 ## Usage
 
-1. **Enter domain** (e.g., `example.com`, `https://gaadibazaar.in`, or `wikipedia.org`)
+1. **Enter domain** (e.g., `example.com`, `gaadibazaar.in`, or `wikipedia.org`)
 2. **Click "Get URLs"** or press Enter
-3. **Wait** for discovery (shows progress: "Checking sitemaps...", "Crawling...", "JS rendering...")
-4. **View results** with method used (sitemap, crawl, or JS rendering)
+3. **Wait** for discovery (shows progress: "Checking sitemaps...", "Crawling...")
+4. **View results** with method used (sitemap or crawl)
 5. **Search/filter** URLs with the filter box
 6. **Export** URLs:
    - Copy all to clipboard
@@ -118,13 +108,13 @@ bash start.sh
 **Response (200 OK - Crawl fallback):**
 ```json
 {
-  "domain": "example.com",
+  "domain": "gaadibazaar.in",
   "sitemapFound": false,
-  "total": 45,
-  "urls": ["https://example.com/page1", ...],
-  "method": "crawl-js",
+  "total": 250,
+  "urls": ["https://www.gaadibazaar.in/page1", ...],
+  "method": "crawl",
   "error": null,
-  "note": "(Warning: Some pages blocked)"
+  "note": null
 }
 ```
 
@@ -144,8 +134,7 @@ bash start.sh
 
 **Method values:**
 - `"sitemap"` - URLs found via XML sitemap
-- `"crawl"` - URLs found via plain HTML crawl
-- `"crawl-js"` - URLs found via Playwright JS rendering
+- `"crawl"` - URLs found via HTML crawling
 - `"none"` - No URLs discovered
 
 ### GET /api/health
@@ -169,40 +158,36 @@ Health check endpoint.
    - /wp-sitemap.xml, /sitemap/sitemap.xml, /sitemaps.xml
 
 2. **Fallback: Plain crawl** (if no sitemap found)
-   - Breadth-first traversal: max 300 pages, depth 3
+   - Breadth-first traversal: max 500 pages, depth 3
+   - 3-5 concurrent requests for speed
    - 15s timeout per page
    - Extracts links via regex from HTML
    - Deduplicates with query string/fragment stripping
 
-3. **Fallback: JS rendering** (if plain crawl finds <10 URLs)
-   - Launches headless Chromium via Playwright
-   - Waits for 'networkidle' on each page
-   - Clicks buttons to expand menus/dropdowns
-   - 20s timeout per page, 500ms delay between requests
-   - Extracts links from rendered DOM
-
 ### URL Processing
 
 - **Normalization**: Remove fragments (#), strip trailing slashes
+- **Relative URLs**: Resolved with `new URL(href, pageUrl)`
+- **HTML entities**: Decode `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`
 - **Deduplication**: Same URL with/without query strings treated as one
-- **Filtering**: Skips pdfs, images, css, js, zip files, /admin paths, mailto/tel links
-- **Same-domain only**: Keeps URLs only on the original domain (or www variant)
+- **Filtering**: Skips pdfs, images, css, js, fonts, zip files, /admin paths
+- **Same-domain only**: Keeps URLs only on the original hostname (e.g., www.gaadibazaar.in)
+- **Link types**: Skips `mailto:`, `tel:`, `javascript:` links
 
 ### Timeouts & Limits
 
 - Sitemap fetch: 15s
 - Plain crawl page fetch: 15s
-- Playwright page load: 20s
-- Max pages crawled: 300
+- Max pages crawled: 500
 - Max crawl depth: 3
-- Request delay (Playwright): 500ms
+- Concurrent requests: 3-5
 - Sitemap recursion: depth 5
 
 ## Stack
 
-- **Backend**: Node.js, Express, CORS, Playwright
+- **Backend**: Node.js, Express, CORS
 - **Frontend**: React 18, Vite, Lucide Icons
-- **Browser**: Headless Chromium (Playwright)
+- **Port**: Backend 4500, Frontend 5173
 
 ## Examples
 
@@ -213,44 +198,43 @@ Result: 150 URLs (via sitemap)
 Time: ~2s
 ```
 
-### Site without sitemap
-```
-Domain: github.com
-Result: 45 URLs (via crawl)
-Time: ~5-10s
-```
-
-### JavaScript-rendered site
+### Site without sitemap (crawling)
 ```
 Domain: gaadibazaar.in
-Result: 200+ URLs (via JS rendering)
-Time: ~15-20s (slower due to browser rendering)
+Result: 250+ URLs (via crawl)
+Time: ~8-15s
+```
+
+### Large site with complex structure
+```
+Domain: wikipedia.org
+Result: 500+ URLs (via sitemap or crawl)
+Time: ~5-10s
 ```
 
 ## Troubleshooting
 
 ### "Could not discover URLs" or "timeout"
 - Domain may require authentication
-- Site may be aggressively blocking bots
-- Try a different domain
+- Site may be aggressively blocking bots (try another domain)
 - Check backend console for error details
 
 ### No URLs found but site has pages
-- Site may use JavaScript heavily → Playwright will try automatically
-- Pages may require login or cookies
-- Site may have robots.txt blocking
+- Verify site doesn't require login
+- Some pages may be blocked by robots.txt
+- Check if links are in HTML or dynamically generated
 
-### Playwright fails to start
-- Ensure `npx playwright install chromium` was run
-- Check disk space (Chromium is ~300MB)
-- On Linux, may need system dependencies (see Playwright docs)
+### Crawl is slow
+- Large sites with 500+ pages will take time
+- Crawl depth and page limits prevent runaway crawls
+- Parallel requests (3-5) help optimize speed
 
 ## Performance Notes
 
 - **Sitemaps**: ~1-2 seconds (fastest)
-- **Plain crawl**: ~5-10 seconds
-- **JS rendering**: ~15-30 seconds (slowest, but required for SPAs)
+- **Plain crawl**: ~5-15 seconds (depends on site size and depth)
 - Requests include realistic Chrome headers to minimize blocking
+- Parallel requests accelerate crawling
 
 ## Notes
 
@@ -259,3 +243,4 @@ Time: ~15-20s (slower due to browser rendering)
 - File downloads created in-memory
 - All crawling is breadth-first (discovers shallow pages first)
 - Existing sitemap parsing behavior preserved for backward compatibility
+- No database or authentication required
