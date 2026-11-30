@@ -170,23 +170,40 @@ export default function SitemapExtractor() {
             {/* Status */}
             <div style={{
               padding: 16,
-              background: results.sitemapFound ? '#E0F2FE' : '#FEF3C7',
-              border: `1px solid ${results.sitemapFound ? '#7DD3FC' : '#FCD34D'}`,
+              background: results.error ? '#FEE2E2' : (results.sitemapFound ? '#E0F2FE' : '#FEF3C7'),
+              border: `1px solid ${results.error ? '#FCA5A5' : (results.sitemapFound ? '#7DD3FC' : '#FCD34D')}`,
               borderRadius: 6,
               marginBottom: 24,
             }}>
-              {results.sitemapFound ? (
+              {results.error ? (
+                <div style={{ color: '#991B1B', fontSize: 14, fontWeight: 500 }}>
+                  ⚠️ {results.error}
+                </div>
+              ) : results.sitemapFound ? (
                 <div style={{ color: '#0C4A6E', fontSize: 14, fontWeight: 500 }}>
-                  Found <strong>{results.total}</strong> URL{results.total !== 1 ? 's' : ''} from {results.domain}
+                  ✓ Found <strong>{results.total}</strong> URL{results.total !== 1 ? 's' : ''} from {results.domain}
+                  <span style={{ fontSize: 12, color: '#0369A1', marginLeft: 8 }}>
+                    (via {results.method || 'sitemap'})
+                  </span>
                 </div>
               ) : (
                 <div style={{ color: '#78350F', fontSize: 14, fontWeight: 500 }}>
-                  No sitemap found for {results.domain}
+                  {results.total > 0 ? (
+                    <>
+                      Found <strong>{results.total}</strong> URL{results.total !== 1 ? 's' : ''} by crawling {results.domain}
+                      <span style={{ fontSize: 12, color: '#B45309', marginLeft: 8 }}>
+                        (via {results.method || 'crawl'})
+                      </span>
+                      {results.note && <div style={{ fontSize: 12, marginTop: 8 }}>{results.note}</div>}
+                    </>
+                  ) : (
+                    <>No sitemap found for {results.domain}</>
+                  )}
                 </div>
               )}
             </div>
 
-            {results.sitemapFound && results.total > 0 && (
+            {(results.sitemapFound || results.total > 0) && results.total > 0 && (
               <>
                 {/* Search Box */}
                 <input

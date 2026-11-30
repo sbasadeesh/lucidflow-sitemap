@@ -45,6 +45,9 @@ app.post('/api/sitemap', async (req, res) => {
       sitemapFound: result.sitemapFound,
       total: result.urls.length,
       urls: result.urls,
+      method: result.method || 'none',
+      error: result.error || null,
+      note: result.note || null,
     });
   } catch (err) {
     console.error('Error discovering URLs:', err);
