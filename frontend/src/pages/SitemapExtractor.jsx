@@ -192,12 +192,12 @@ export default function SitemapExtractor() {
                     <>
                       Found <strong>{results.total}</strong> URL{results.total !== 1 ? 's' : ''} by crawling {results.domain}
                       <span style={{ fontSize: 12, color: '#B45309', marginLeft: 8 }}>
-                        (via {results.method || 'crawl'})
+                        (via {results.method === 'crawl-js' ? 'JS rendering' : results.method || 'crawl'})
                       </span>
                       {results.note && <div style={{ fontSize: 12, marginTop: 8 }}>{results.note}</div>}
                     </>
                   ) : (
-                    <>No sitemap found for {results.domain}</>
+                    <>No sitemap or crawlable content found for {results.domain}</>
                   )}
                 </div>
               )}
