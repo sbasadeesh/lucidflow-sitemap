@@ -1,47 +1,72 @@
 const express = require('express');
-const http = require('http');
 const cors = require('cors');
-const { Server } = require('socket.io');
-const path = require('path');
-const fs = require('fs');
+const { discoverAllUrls } = require('./services/sitemap');
 
 const app = express();
-const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
-
 app.use(cors());
 app.use(express.json());
 
-// Serve screenshots as static files
-const SCREENSHOTS_DIR = path.join(__dirname, '..', 'screenshots');
-fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
-app.use('/screenshots', express.static(SCREENSHOTS_DIR));
-
-// Socket.io — clients join a room per scan_id to get live updates
-io.on('connection', (socket) => {
-  socket.on('subscribe', (scanId) => socket.join(scanId));
-  socket.on('unsubscribe', (scanId) => socket.leave(scanId));
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok' });
 });
 
-app.use('/api/scans', require('./routes/scans')(io));
-app.use('/api/report', require('./routes/report'));
-app.use('/api/system', require('./routes/system'));
-app.use('/api/license', require('./routes/license'));
+// POST /api/sitemap - Extract URLs from domain sitemap
+app.post('/api/sitemap', async (req, res) => {
+  try {
+    const { domain } = req.body;
 
-app.get('/api/health', (req, res) => res.json({ status: 'ok', mode: 'fully-local' }));
+    // Validate input
+    if (!domain || typeof domain !== 'string' || !domain.trim()) {
+      return res.status(400).json({ error: 'Domain is required' });
+    }
 
+    let normalizedDomain = domain.trim();
+
+    // Add https:// if no protocol
+    if (!normalizedDomain.startsWith('http://') && !normalizedDomain.startsWith('https://')) {
+      normalizedDomain = 'https://' + normalizedDomain;
+    }
+
+    // Validate URL
+    let baseUrl;
+    try {
+      baseUrl = new URL(normalizedDomain);
+    } catch (err) {
+      return res.status(400).json({ error: `Invalid domain: ${err.message}` });
+    }
+
+    // Discover URLs
+    const result = await discoverAllUrls(baseUrl.href);
+
+    // Return response
+    res.json({
+      domain: baseUrl.hostname,
+      sitemapFound: result.sitemapFound,
+      total: result.urls.length,
+      urls: result.urls,
+    });
+  } catch (err) {
+    console.error('Error discovering URLs:', err);
+    res.status(500).json({ error: `Failed to discover URLs: ${err.message}` });
+  }
+});
+
+// Error handling middleware
 app.use((err, req, res, next) => {
-  console.error(err);
-  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+  console.error('Error:', err);
+  res.status(500).json({ error: err.message || 'Internal server error' });
 });
 
 const PORT = process.env.PORT || 4500;
-server.listen(PORT, () => {
-  console.log('═'.repeat(60));
-  console.log('  IRDAI Dark Pattern Scanner — LOCAL BACKEND');
-  console.log('═'.repeat(60));
-  console.log(`  API running at    : http://localhost:${PORT}`);
-  console.log(`  Screenshots served: http://localhost:${PORT}/screenshots`);
-  console.log(`  Mode              : Fully offline (no external API calls)`);
-  console.log('═'.repeat(60));
+app.listen(PORT, () => {
+  console.log('╔' + '═'.repeat(58) + '╗');
+  console.log('║' + ' '.repeat(58) + '║');
+  console.log('║  Sitemap URL Extractor — Backend'.padEnd(58) + '║');
+  console.log('║' + ' '.repeat(58) + '║');
+  console.log('║  API running at: http://localhost:' + PORT.toString().padEnd(21) + '║');
+  console.log('║  POST /api/sitemap - Extract URLs from domain'.padEnd(59) + '║');
+  console.log('║  GET /api/health - Health check'.padEnd(59) + '║');
+  console.log('║' + ' '.repeat(58) + '║');
+  console.log('╚' + '═'.repeat(58) + '╝');
 });
